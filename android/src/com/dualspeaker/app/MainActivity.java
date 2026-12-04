@@ -28,7 +28,7 @@ import java.util.List;
 /** Dual Speaker: share this phone's sound with other phones using a room code. */
 public class MainActivity extends Activity {
 
-    public static final String JOIN_URL = "https://raw.githack.com/Parth-avenyx/dual-speaker/main/index.html";
+    public static final String JOIN_URL = "https://parth-avenyx.github.io/dual-speaker/";
     private static final int REQ_CAPTURE = 1;
     private static final int REQ_PERM = 2;
 
