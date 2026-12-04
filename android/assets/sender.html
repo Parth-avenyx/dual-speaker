@@ -20,8 +20,15 @@
     });
   }
 
+  var lastDelay = -1;
   function report() {
-    Android.listeners(Object.keys(listeners).length);
+    var ids = Object.keys(listeners);
+    Android.listeners(ids.length);
+    // the slowest listener sets how much this phone's own speaker waits
+    var d = 0;
+    ids.forEach(function (k) { if (listeners[k].delay > d) d = listeners[k].delay; });
+    if (ids.length && !d) return;          // wait until a listener has measured its delay
+    if (d !== lastDelay) { lastDelay = d; Android.remoteDelay(d); }
   }
 
   // ---- audio: pull captured PCM from the app into a WebRTC stream ----
@@ -68,7 +75,14 @@
         var call = peer.call(c.peer, dest.stream, { sdpTransform: hifi });
         var old = listeners[c.peer];
         if (old) { try { old.call.close(); } catch (e) {} }
-        listeners[c.peer] = { conn: c, call: call };
+        listeners[c.peer] = { conn: c, call: call, delay: 0 };
+        c.on("data", function (m) {
+          var L = listeners[c.peer];
+          if (L && L.conn === c && m && typeof m.delay === "number" && m.delay > 0 && m.delay < 3000) {
+            L.delay = Math.round(m.delay);
+            report();
+          }
+        });
         report();
         var drop = function () {
           if (listeners[c.peer] && listeners[c.peer].conn === c) {

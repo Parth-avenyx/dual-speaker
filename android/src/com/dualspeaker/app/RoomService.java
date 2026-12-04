@@ -54,6 +54,8 @@ public class RoomService extends Service {
     private short[] ring;
     private int ringCap, ringRead, ringCount;
     private final Object ringLock = new Object();
+    private volatile LocalSync sync;
+    private volatile String syncText = "";
 
     public static boolean isRunning() { return instance != null; }
 
@@ -111,6 +113,7 @@ public class RoomService extends Service {
             main.postDelayed(new Runnable() { public void run() { try { w.destroy(); } catch (Throwable ignored) { } } }, 300);
         }
         if (captureThread != null) captureThread.interrupt();
+        if (sync != null) { try { sync.release(); } catch (Throwable ignored) { } sync = null; }
         if (projection != null) { try { projection.stop(); } catch (Throwable ignored) { } }
         Hub.post("Stopped", false);
         super.onDestroy();
@@ -133,7 +136,8 @@ public class RoomService extends Service {
             Method m = WebView.class.getMethod("setRendererPriorityPolicy", int.class, boolean.class);
             m.invoke(web, 2 /* RENDERER_PRIORITY_IMPORTANT */, false);
         } catch (Throwable ignored) { }
-        web.addJavascriptInterface(new Bridge(), "Android");
+        bridge = new Bridge();
+        web.addJavascriptInterface(bridge, "Android");
         String html = asset("sender.html").replace("/*PEERJS*/", asset("peerjs.min.js"));
         web.loadDataWithBaseURL("https://dualspeaker.local/", html, "text/html", "utf-8", null);
     }
@@ -149,6 +153,8 @@ public class RoomService extends Service {
     }
 
     /** Methods the web page calls. */
+    private Bridge bridge;
+
     private class Bridge {
         private volatile int listeners;
         private volatile String state = "";
@@ -224,6 +230,15 @@ public class RoomService extends Service {
             update(RoomService.roomCode(RoomService.this));
         }
 
+        /** Slowest listener's delay in ms (0 = nobody listening). */
+        @JavascriptInterface
+        public void remoteDelay(int ms) {
+            LocalSync ls = sync;
+            if (ls != null) ls.setRemoteDelay(ms);
+        }
+
+        void refresh() { update(RoomService.roomCode(RoomService.this)); }
+
         @JavascriptInterface
         public void listeners(int n) {
             listeners = n;
@@ -246,6 +261,7 @@ public class RoomService extends Service {
             } else {
                 text = "Problem: " + state;
             }
+            if (state.equals("live") && listeners > 0 && syncText.length() > 0) text += "\n" + syncText;
             Hub.post(health.length() > 0 && state.equals("live") ? text + "\n\n" + health : text, true);
             if (text.equals(lastNotif)) return;
             lastNotif = text;
@@ -270,6 +286,11 @@ public class RoomService extends Service {
         captureThread = new Thread() {
             public void run() {
                 try {
+                    try {
+                        sync = new LocalSync(RoomService.this, rate, new LocalSync.Status() {
+                            public void sync(String text) { syncText = text; if (bridge != null) bridge.refresh(); }
+                        });
+                    } catch (Throwable ignored) { }
                     rec = buildRecorder(rate);
                     rec.startRecording();
                     short[] buf = new short[480 * 2];
@@ -277,6 +298,8 @@ public class RoomService extends Service {
                         int n = rec.read(buf, 0, buf.length);
                         if (n < 0) throw new Exception("capture stopped (" + n + ")");
                         int frames = n / 2;
+                        LocalSync ls = sync;
+                        if (ls != null) ls.write(buf, frames);
                         synchronized (ringLock) {
                             for (int i = 0; i < frames; i++) {
                                 int w = (ringRead + ringCount) % ringCap;

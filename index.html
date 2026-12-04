@@ -60,7 +60,6 @@
     <button id="tap">Tap to start sound</button>
     <div id="meter"><div id="meterBar"></div></div>
     <div id="meterText"></div>
-    <div id="delayText" style="font-size:12px;color:#6f767d;min-height:1.1em"></div>
     <button id="pick" class="secondary">Choose speaker</button>
     <div id="pickHint" class="hint" style="display:none;margin-top:10px"></div>
     <button id="leave" class="secondary">Leave</button>
@@ -174,7 +173,7 @@
     }, 250);
   }
 
-  // Keep the delay as small as the network allows, and show it.
+  // Keep the delay as small as the network allows, and measure it.
   var statsTimer = null;
   function lowLatency(call) {
     clearInterval(statsTimer);
@@ -210,14 +209,14 @@
         });
         if (jb == null && rtt == null) return;
         var ms = Math.round(((jb || 0) + (rtt || 0) / 2) * 1000 + 60);
-        $("delayText").textContent = "Delay behind main phone \u2248 " + ms + " ms" + (relay ? " (going through a relay server: slower)" : " (direct)");
+        // tell the main phone, so its own speaker waits for this one
+        try { if (conn && conn.open) conn.send({ delay: ms, relay: relay }); } catch (e) {}
       }).catch(function () {});
     }, 2000);
   }
 
   function stopMeter() {
     clearInterval(statsTimer);
-    $("delayText").textContent = "";
     if (meterTimer) clearInterval(meterTimer);
     meterTimer = null;
     $("meter").style.display = "none";
