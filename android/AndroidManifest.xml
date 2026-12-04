@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   NOTE: android:maxLines on <service> is a placeholder. The build (tools/patch_manifest.py)
-  turns it into android:foregroundServiceType="mediaProjection" (32), which the old
+  turns it into android:foregroundServiceType (32 = mediaProjection, 2 = mediaPlayback), which the old
   Ubuntu aapt does not know about.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.dualspeaker.app"
-    android:versionCode="16"
-    android:versionName="1.9">
+    android:versionCode="17"
+    android:versionName="2.0">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:label="Dual Speaker"
@@ -34,5 +36,8 @@
         <service android:name=".RoomService"
             android:exported="false"
             android:maxLines="32" />
+        <service android:name=".JoinService"
+            android:exported="false"
+            android:maxLines="2" />
     </application>
 </manifest>

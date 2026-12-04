@@ -2,3 +2,5 @@ android/build/
 *.keystore
 *.jks
 android/assets/room.js
+android/assets/player.js
+android/assets/opus-decoder.min.js

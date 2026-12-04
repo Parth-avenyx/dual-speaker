@@ -69,11 +69,12 @@
   <audio id="player" playsinline autoplay></audio>
   <p class="hint">Connect this phone to your speaker by Bluetooth first.<br>
     Keep this page open while playing; the screen stays on by itself.</p>
-  <p class="hint">Hosting from an Android phone? <a href="download/DualSpeaker-1.9.apk" style="color:#8ab4f8">Get the Android app (1.9)</a></p>
+  <p class="hint">On Android? The app can host a room or join one. <a href="download/DualSpeaker-2.0.apk" style="color:#8ab4f8">Get the Android app (2.0)</a></p>
 </main>
 
 <script src="opus-decoder.min.js?v=1"></script>
 <script src="room.js?v=4"></script>
+<script src="player.js?v=1"></script>
 <script>
 (function () {
   "use strict";
@@ -133,6 +134,7 @@
   function playStream(stream) {
     curStream = stream;
     packetMode = false;
+    if (dp) dp.stop();
     player.loop = false;
     try { player.removeAttribute("src"); } catch (e) {}
     player.srcObject = stream;
@@ -148,113 +150,33 @@
     try { startMeter(actx.createMediaStreamSource(stream)); } catch (e) {}   // measuring only, not played twice
   }
 
-  // ---------- sound as our own packets (the normal way) ----------
-  // The page keeps its own small buffer and gently speeds up or slows down
-  // (by 0.4-0.6 %, not audible) to hold it at the target, so the delay can't build up.
-  var WORKLET = [
-    "class DualPlayer extends AudioWorkletProcessor {",
-    "  constructor() { super(); this.cap = 48000 * 4; this.L = new Float32Array(this.cap); this.R = new Float32Array(this.cap);",
-    "    this.w = 0; this.r = 0; this.primed = false; this.target = 3840; this.adj = 0; this.tick = 0; this.ratio = 48000 / sampleRate;",
-    "    this.port.onmessage = (e) => { const d = e.data;",
-    "      if (d.reset) { this.w = 0; this.r = 0; this.primed = false; this.adj = 0; return; }",
-    "      if (d.target) { this.target = d.target; return; }",
-    "      const l = d.l, r = d.r, n = l.length, cap = this.cap;",
-    "      if (this.w - this.r + n > cap - 256) this.r = this.w + n - this.target;",
-    "      for (let i = 0; i < n; i++) { const k = (this.w + i) % cap; this.L[k] = l[i]; this.R[k] = r[i]; }",
-    "      this.w += n; }; }",
-    "  process(inputs, outputs) {",
-    "    const oL = outputs[0][0], oR = outputs[0][1] || outputs[0][0], n = oL.length, cap = this.cap;",
-    "    const buffered = this.w - this.r;",
-    "    if (!this.primed) { if (buffered >= this.target) this.primed = true;",
-    "      else { oL.fill(0); oR.fill(0); this.report(buffered); return true; } }",
-    "    let excess = buffered - this.target;",
-    "    if (excess > 12000) { this.r = this.w - this.target; excess = 0; }",
-    "    if (excess > 960) this.adj = 0.006; else if (excess < -960) this.adj = -0.004; else if (Math.abs(excess) < 240) this.adj = 0;",
-    "    const step = this.ratio * (1 + this.adj);",
-    "    for (let i = 0; i < n; i++) {",
-    "      const i0 = Math.floor(this.r), f = this.r - i0;",
-    "      if (i0 + 1 >= this.w) { this.primed = false; for (; i < n; i++) { oL[i] = 0; oR[i] = 0; } break; }",
-    "      const a = i0 % cap, b = (i0 + 1) % cap;",
-    "      oL[i] = this.L[a] + (this.L[b] - this.L[a]) * f; oR[i] = this.R[a] + (this.R[b] - this.R[a]) * f;",
-    "      this.r += step; }",
-    "    this.report(this.w - this.r); return true; }",
-    "  report(b) { if (++this.tick % 40 === 0) this.port.postMessage({ buffered: b / 48 }); }",
-    "}",
-    "registerProcessor('dual-player', DualPlayer);"
-  ].join("\n");
-  var packetMode = false, pnode = null, workletReady = null, decoder = null, bufferedMs = 0;
-  var curChannel = null, targetTimer = null;
-
-  function ensurePlayer() {
-    if (!workletReady) {
-      var url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
-      workletReady = actx.audioWorklet.addModule(url).then(function () {
-        pnode = new AudioWorkletNode(actx, "dual-player", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
-        pnode.connect(actx.destination);
-        pnode.port.onmessage = function (e) { if (e.data && e.data.buffered != null) bufferedMs = e.data.buffered; };
-      });
-    }
-    if (!decoder) decoder = new window["opus-decoder"].OpusDecoder();
-    return Promise.all([workletReady, decoder.ready]);
+  // ---------- sound as our own packets (the normal way): see player.js ----------
+  var dp = null, packetMode = false, curChannel = null;
+  function getPlayer() {
+    if (!dp) dp = new DualPlayer(actx, { sendDelay: function (ms) { if (link) link.sendDelay(ms); } });
+    return dp;
   }
 
   function playPackets(ch, pc) {
     if (!actx) unlockAudio();
     packetMode = true;
     curChannel = ch;
-    var expected = -1, lastN = 480, arrivals = [];
-    ensurePlayer().then(function () {
+    getPlayer().playPackets(ch, pc).then(function () {
       if (curChannel !== ch) return;
-      actx.resume();
-      pnode.port.postMessage({ reset: true });
-      ch.onmessage = function (e) {
-        if (curChannel !== ch || !(e.data instanceof ArrayBuffer) || e.data.byteLength < 9) return;
-        var v = new DataView(e.data), sq = v.getUint32(0), ts = v.getUint32(4);
-        arrivals.push(performance.now() - ts / 48);
-        if (arrivals.length > 600) arrivals.shift();
-        if (expected >= 0) {
-          var gap = (sq - expected) | 0;
-          if (gap < 0) return;                                   // arrived too late: already played past it
-          for (var g = 0; g < gap && g < 10; g++) {               // lost: fill with silence to keep time
-            var zl = new Float32Array(lastN), zr = new Float32Array(lastN);
-            pnode.port.postMessage({ l: zl, r: zr }, [zl.buffer, zr.buffer]);
-          }
-        }
-        expected = (sq + 1) >>> 0;
-        var out;
-        try { out = decoder.decodeFrame(new Uint8Array(e.data, 8)); } catch (err) { return; }
-        var n = out && out.samplesDecoded;
-        if (!n) return;
-        lastN = n;
-        var l = out.channelData[0].slice(0, n), r = (out.channelData[1] || out.channelData[0]).slice(0, n);
-        pnode.port.postMessage({ l: l, r: r }, [l.buffer, r.buffer]);
-      };
-      // buffer target = how unsteady the network is (95th percentile of lateness) + a little
-      clearInterval(targetTimer);
-      targetTimer = setInterval(function () {
-        if (arrivals.length < 50) return;
-        var min = Infinity, i;
-        for (i = 0; i < arrivals.length; i++) if (arrivals[i] < min) min = arrivals[i];
-        var late = arrivals.map(function (a) { return a - min; }).sort(function (a, b) { return a - b; });
-        var ms = Math.max(40, Math.min(400, late[Math.floor(late.length * 0.95)] + 15));
-        pnode.port.postMessage({ target: Math.round(ms * 48) });
-      }, 1000);
       $("tap").style.display = "none";
       onPlaying();
-      startMeter(pnode);
-      lowLatency(pc);
+      startMeter(dp.node);
     }).catch(function () {
       status("This browser can't play the sound. Update iOS, or use Safari.", "err");
     });
   }
 
   // read-only peek for automated tests
-  window.__dualDebug = function () { return { actx: actx, pnode: pnode, bufferedMs: bufferedMs, packetMode: packetMode }; };
+  window.__dualDebug = function () { return { actx: actx, pnode: dp && dp.node, bufferedMs: dp ? dp.bufferedMs : 0, packetMode: packetMode }; };
 
   function stopPackets() {
     curChannel = null;
-    clearInterval(targetTimer);
-    if (pnode) pnode.port.postMessage({ reset: true });
+    if (dp) dp.stop();
   }
 
   function startMeter(node) {
@@ -282,56 +204,10 @@
     }, 250);
   }
 
-  // Keep the delay as small as the network allows, and measure it.
-  var statsTimer = null;
-  function lowLatency(pc) {
-    clearInterval(statsTimer);
-    if (!pc) return;
-    var tune = function () {
-      try {
-        pc.getReceivers().forEach(function (r) {
-          try { if ("jitterBufferTarget" in r) r.jitterBufferTarget = 0; } catch (e) {}
-          try { if ("playoutDelayHint" in r) r.playoutDelayHint = 0; } catch (e) {}
-        });
-      } catch (e) {}
-    };
-    tune();
-    var lastDelay = 0, lastCount = 0;
-    var recent = [];
-    statsTimer = setInterval(function () {
-      tune();
-      var send = function (jb, rtt) {
-        // Fall back to typical values when Safari doesn't report one, so the
-        // main phone always gets a number to sync to.
-        if (packetMode) jb = bufferedMs / 1000 + 0.03;     // our buffer + encoding
-        var ms = Math.round(((jb == null ? 0.12 : jb) + (rtt == null ? 0.08 : rtt) / 2) * 1000 + 60);
-        recent.push(ms); if (recent.length > 3) recent.shift();
-        var sorted = recent.slice().sort(function (a, b) { return a - b; });
-        if (link) link.sendDelay(sorted[Math.floor(sorted.length / 2)]);   // median: ignore one-off spikes
-      };
-      if (!pc.getStats) { send(null, null); return; }
-      pc.getStats().then(function (rep) {
-        var rtt = null, jb = null, selected = null;
-        rep.forEach(function (x) { if (x.type === "transport" && x.selectedCandidatePairId) selected = x.selectedCandidatePairId; });
-        rep.forEach(function (x) {
-          if (x.type === "inbound-rtp" && (x.kind === "audio" || x.mediaType === "audio") && x.jitterBufferEmittedCount) {
-            var dd = x.jitterBufferDelay - lastDelay, dc = x.jitterBufferEmittedCount - lastCount;
-            if (dc > 0 && dd >= 0) jb = dd / dc;
-            lastDelay = x.jitterBufferDelay; lastCount = x.jitterBufferEmittedCount;
-          }
-          if (x.type === "candidate-pair" && x.currentRoundTripTime != null &&
-              (x.id === selected || (x.state === "succeeded" && (x.nominated || x.selected)))) rtt = x.currentRoundTripTime;
-        });
-        send(jb, rtt);
-      }).catch(function () { send(null, null); });
-    }, 1000);
-  }
-
   var meterSource = null;
   function stopMeter() {
     if (meterSource && analyser) { try { meterSource.disconnect(analyser); } catch (e) {} }
     meterSource = null;
-    clearInterval(statsTimer);
     if (meterTimer) clearInterval(meterTimer);
     meterTimer = null;
     $("meter").style.display = "none";
@@ -370,7 +246,7 @@
         else if (st === "connecting") status("Connecting\u2026", "warn");
         else if (st === "lost") lost();
       },
-      onStream: function (stream, pc) { playStream(stream); lowLatency(pc); },
+      onStream: function (stream, pc) { playStream(stream); getPlayer().trackMode(pc); },
       onPackets: function (ch, pc) { playPackets(ch, pc); }
     });
   }

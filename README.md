@@ -3,7 +3,8 @@
 Play your Android phone's sound on a second phone's speaker (Android or iPhone), anywhere, with a room code.
 
 - **Main phone (Android 10+):** install the Dual Speaker app, tap **START**. It shows a 6-digit room code.
-- **Second phone (iPhone or Android):** open <https://parth-avenyx.github.io/dual-speaker/>, enter the code, tap **Join**.
+- **Second phone:** on an iPhone (or any browser), open <https://parth-avenyx.github.io/dual-speaker/>, enter the code, tap **Join**.
+  On Android you can also use the app: **Join a room**, enter the code, tap **JOIN** (keeps playing with the screen off).
 
 The main phone keeps playing on its own Bluetooth speaker; the second phone plays the same sound on whatever
 speaker it is connected to. Audio goes phone-to-phone over WebRTC (encrypted). To find each other, the phones send small
@@ -16,7 +17,7 @@ Notification sounds, ringtones and calls are never sent: Android does not let ap
 
 ## Layout
 
-- `index.html`, `room.js` – the join page served by GitHub Pages (works in Safari and Chrome).
+- `index.html`, `room.js`, `player.js`, `opus-decoder.min.js` – the join page served by GitHub Pages (works in Safari and Chrome).
 - `android/` – source of the Android app (built without Gradle; see `android/build.sh`).
 
-`room.js` is shared: the Android build copies it into the app.
+`room.js`, `player.js` and `opus-decoder.min.js` are shared: the Android build copies them into the app.

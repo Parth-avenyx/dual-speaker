@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<audio id="player" autoplay></audio>
+<script src="opus-decoder.min.js"></script>
+<script src="room.js"></script>
+<script src="player.js"></script>
+<script>
+// "Join a room" inside the Android app: plays the room's sound on this phone.
+(function () {
+  "use strict";
+  var code = Android.joinCode();
+  var actx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+  var link = null, analyser = null, silentFor = 0, playing = false;
+  var player = new DualPlayer(actx, { sendDelay: function (ms) { if (link) link.sendDelay(ms); } });
+  var audioEl = document.getElementById("player");
+
+  function meter(node) {
+    try {
+      analyser = actx.createAnalyser();
+      analyser.fftSize = 1024;
+      node.connect(analyser);
+    } catch (e) { analyser = null; }
+  }
+  var data = new Float32Array(1024);
+  setInterval(function () {
+    if (actx.state !== "running") { try { actx.resume(); } catch (e) {} }
+    if (!playing || !analyser) return;
+    analyser.getFloatTimeDomainData(data);
+    var sum = 0; for (var i = 0; i < data.length; i++) sum += data[i] * data[i];
+    var rms = Math.sqrt(sum / data.length);
+    if (rms < 0.0015) silentFor++; else silentFor = 0;
+    Android.status(silentFor >= 3 ? "Connected to room " + code + ", but no sound is arriving."
+                                  : "Playing room " + code + " ✓", rms);
+  }, 1000);
+
+  link = DualRoom.join(code, {
+    onState: function (st) {
+      if (st === "offline") Android.status("No internet connection. Retrying…", 0);
+      else if (st === "no-host") Android.status("Room " + code + " isn't live. Tap START on the main phone. Waiting…", 0);
+      else if (st === "searching") Android.status("Looking for room " + code + "…", 0);
+      else if (st === "connecting") Android.status("Connecting…", 0);
+      else if (st === "lost") { playing = false; player.stop(); Android.status("Main phone disconnected. Reconnecting…", 0); }
+    },
+    onPackets: function (ch, pc) {
+      player.playPackets(ch, pc).then(function () { playing = true; meter(player.node); },
+        function (e) { Android.status("Can't play: " + e, 0); });
+    },
+    onStream: function (stream, pc) {          // fallback: plain WebRTC track
+      player.stop();
+      audioEl.srcObject = stream;
+      audioEl.play().catch(function () {});
+      player.trackMode(pc);
+      playing = true;
+      try { meter(actx.createMediaStreamSource(stream)); } catch (e) {}
+    }
+  });
+
+  window.dualStop = function () {
+    try { link.leave(); } catch (e) {}
+    try { player.stop(); } catch (e) {}
+    setTimeout(function () { try { actx.close(); } catch (e) {} }, 500);
+  };
+})();
+</script>
+</body>
+</html>

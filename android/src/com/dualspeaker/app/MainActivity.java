@@ -36,7 +36,9 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private CheckBox cbMedia, cbGame, cbOther;
     private Button startBtn;
-    private TextView statusView, codeView;
+    private TextView statusView, codeView, joinStatus;
+    private android.widget.EditText joinInput;
+    private Button joinBtn;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -92,6 +94,28 @@ public class MainActivity extends Activity {
         how.setTextIsSelectable(true);
         root.addView(how);
 
+        // ---- the other way round: play another phone's room here ----
+        TextView joinHead = text("Join a room (play another phone's sound here)", 18, true);
+        joinHead.setPadding(0, dp(24), 0, dp(4));
+        root.addView(joinHead);
+        joinInput = new android.widget.EditText(this);
+        joinInput.setHint("6-digit code");
+        joinInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        joinInput.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(6) });
+        joinInput.setTextSize(28);
+        joinInput.setGravity(Gravity.CENTER);
+        joinInput.setLetterSpacing(0.15f);
+        joinInput.setText(prefs.getString("join_code", ""));
+        root.addView(joinInput);
+        joinBtn = button("JOIN", new View.OnClickListener() {
+            public void onClick(View v) { toggleJoin(); }
+        });
+        joinBtn.setTextSize(20);
+        root.addView(joinBtn);
+        joinStatus = text("", 15, true);
+        joinStatus.setTextColor(Color.rgb(129, 201, 149));
+        root.addView(joinStatus);
+
         root.addView(text("Send", 16, true));
         cbMedia = check("Music & videos (Spotify, YouTube, ...)", "u_media", true);
         cbGame = check("Games", "u_game", true);
@@ -127,11 +151,23 @@ public class MainActivity extends Activity {
             }
         });
         startBtn.setText(RoomService.isRunning() ? "STOP" : "START");
+        JoinService.setListener(new JoinService.Listener() {
+            public void status(final String s, final boolean running) {
+                ui.post(new Runnable() {
+                    public void run() {
+                        joinStatus.setText(s);
+                        joinBtn.setText(JoinService.isRunning() ? "LEAVE" : "JOIN");
+                    }
+                });
+            }
+        });
+        joinBtn.setText(JoinService.isRunning() ? "LEAVE" : "JOIN");
     }
 
     @Override
     protected void onPause() {
         Hub.setListener(null);
+        JoinService.setListener(null);
         super.onPause();
     }
 
@@ -142,6 +178,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (usages().length == 0) { statusView.setText("Tick at least one kind of sound"); return; }
+        if (JoinService.isRunning()) JoinService.stop(this);        // one job at a time
         List<String> need = new ArrayList<String>();
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             need.add(android.Manifest.permission.RECORD_AUDIO);
@@ -198,6 +235,32 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             statusView.setText("Open Bluetooth settings and tap the speaker you want.");
         }
+    }
+
+    private void toggleJoin() {
+        if (JoinService.isRunning()) {
+            JoinService.stop(this);
+            joinBtn.setText("JOIN");
+            joinStatus.setText("");
+            return;
+        }
+        String code = joinInput.getText().toString().replaceAll("\\D", "");
+        if (code.length() != 6) { joinStatus.setText("Enter the 6-digit code shown on the main phone."); return; }
+        if (code.equals(RoomService.roomCode(this))) { joinStatus.setText("That's this phone's own room code. Enter the other phone's code."); return; }
+        if (RoomService.isRunning()) RoomService.stopRoom(this);     // one job at a time
+        prefs.edit().putString("join_code", code).apply();
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked_notif", false)
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("asked_notif", true).apply();
+            requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, REQ_PERM + 10);
+        }
+        JoinService.start(this, code);
+        joinBtn.setText("LEAVE");
+        joinStatus.setText("Joining room " + code + "\u2026");
+        try {
+            ((android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE))
+                    .hideSoftInputFromWindow(joinInput.getWindowToken(), 0);
+        } catch (Throwable ignored) { }
     }
 
     private void copyReport() {
