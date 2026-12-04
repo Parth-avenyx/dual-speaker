@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111418">
+<title>Dual Speaker · Join</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #111418; color: #e8eaed;
+    padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+  }
+  main { width: 100%; max-width: 380px; text-align: center; }
+  h1 { font-size: 28px; margin: 0 0 6px; }
+  p.sub { color: #9aa0a6; margin: 0 0 28px; font-size: 15px; line-height: 1.4; }
+  input {
+    width: 100%; font-size: 40px; letter-spacing: 10px; text-align: center; padding: 14px 8px;
+    border-radius: 14px; border: 2px solid #3c4043; background: #1b1f24; color: #fff;
+    font-variant-numeric: tabular-nums;
+  }
+  input:focus { outline: none; border-color: #8ab4f8; }
+  button {
+    width: 100%; margin-top: 16px; font-size: 22px; font-weight: 600; padding: 16px;
+    border: 0; border-radius: 14px; background: #8ab4f8; color: #0b1a2e;
+  }
+  button.secondary { background: #3c4043; color: #e8eaed; font-size: 18px; }
+  button:disabled { opacity: .5; }
+  #status { margin-top: 22px; font-size: 17px; line-height: 1.45; min-height: 3em; }
+  .ok { color: #81c995; } .warn { color: #fdd663; } .err { color: #f28b82; }
+  .hint { margin-top: 26px; color: #9aa0a6; font-size: 13px; line-height: 1.5; }
+  .eq { display: none; justify-content: center; gap: 5px; height: 28px; margin-top: 14px; align-items: flex-end; }
+  .eq span { width: 6px; background: #81c995; border-radius: 3px; animation: b 1s infinite ease-in-out; }
+  .eq span:nth-child(2){animation-delay:.15s}.eq span:nth-child(3){animation-delay:.3s}.eq span:nth-child(4){animation-delay:.45s}
+  @keyframes b { 0%,100%{height:6px} 50%{height:26px} }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dual Speaker</h1>
+  <p class="sub">Play the main phone's sound on this phone's speaker.</p>
+
+  <div id="joinView">
+    <input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" autocomplete="one-time-code">
+    <button id="join">Join</button>
+  </div>
+  <div id="playView" style="display:none">
+    <div id="room" style="font-size:15px;color:#9aa0a6">Room</div>
+    <div class="eq" id="eq"><span></span><span></span><span></span><span></span></div>
+    <button id="leave" class="secondary">Leave</button>
+  </div>
+
+  <div id="status"></div>
+  <audio id="player" playsinline autoplay></audio>
+  <p class="hint">Connect this phone to your speaker by Bluetooth first.<br>
+    Keep this page open while playing; the screen stays on by itself.</p>
+</main>
+
+<script src="peerjs.min.js"></script>
+<script>
+(function () {
+  "use strict";
+  var PREFIX = "dualspk-";
+  var $ = function (id) { return document.getElementById(id); };
+  var codeEl = $("code"), joinBtn = $("join"), statusEl = $("status"), player = $("player");
+  var peer = null, conn = null, room = null, wakeLock = null, retryTimer = null, leaving = false;
+
+  // Stereo music quality for Opus
+  function hifi(sdp) {
+    return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec=1.*)/g, function (m, pt, params) {
+      if (params.indexOf("stereo=1") >= 0) return m;
+      return "a=fmtp:" + pt + " " + params + ";stereo=1;sprop-stereo=1;maxaveragebitrate=128000";
+    });
+  }
+
+  function status(text, cls) {
+    statusEl.textContent = text;
+    statusEl.className = cls || "";
+  }
+
+  function keepAwake() {
+    if (!("wakeLock" in navigator)) return;
+    navigator.wakeLock.request("screen").then(function (l) { wakeLock = l; }).catch(function () {});
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && room) keepAwake();
+  });
+
+  // Unlock audio playback inside the user's tap (required by iOS Safari).
+  function unlockAudio() {
+    try {
+      player.muted = false;
+      var p = player.play();
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+
+  function showPlaying(on) {
+    $("joinView").style.display = on ? "none" : "block";
+    $("playView").style.display = on ? "block" : "none";
+    $("room").textContent = "Room " + room;
+  }
+
+  function start() {
+    var code = (codeEl.value || "").replace(/\D/g, "");
+    if (code.length !== 6) { status("Enter the 6-digit code shown on the main phone.", "warn"); return; }
+    room = code;
+    leaving = false;
+    try { localStorage.setItem("dualspk-room", room); } catch (e) {}
+    history.replaceState(null, "", "?room=" + room);
+    unlockAudio();
+    keepAwake();
+    showPlaying(true);
+    connect();
+  }
+
+  function connect() {
+    clearTimeout(retryTimer);
+    if (leaving) return;
+    status("Connecting to room " + room + "…", "warn");
+    if (peer && !peer.destroyed && peer.open) { dial(); return; }
+    if (peer) { try { peer.destroy(); } catch (e) {} }
+    peer = new Peer();
+    peer.on("open", dial);
+    peer.on("call", function (call) {
+      call.answer(undefined, { sdpTransform: hifi });
+      call.on("stream", function (stream) {
+        player.srcObject = stream;
+        var p = player.play();
+        if (p && p.catch) p.catch(function () {
+          status("Tap the button below to start the sound.", "warn");
+          var b = $("leave"); b.textContent = "Start sound";
+          b.onclick = function () { b.textContent = "Leave"; b.onclick = leave; player.play(); onPlaying(); };
+        });
+        onPlaying();
+      });
+      call.on("close", lost);
+      call.on("error", lost);
+    });
+    peer.on("error", function (err) {
+      if (err && err.type === "peer-unavailable") {
+        status("Room " + room + " isn't live. Tap START on the main phone. Retrying…", "warn");
+      } else if (err && (err.type === "network" || err.type === "server-error" || err.type === "socket-error" || err.type === "socket-closed")) {
+        status("No internet connection. Retrying…", "err");
+      } else {
+        status("Connection problem (" + (err && err.type) + "). Retrying…", "err");
+      }
+      scheduleRetry();
+    });
+    peer.on("disconnected", function () { if (!leaving) { try { peer.reconnect(); } catch (e) {} } });
+  }
+
+  function dial() {
+    if (leaving) return;
+    if (conn) { try { conn.close(); } catch (e) {} }
+    conn = peer.connect(PREFIX + room, { reliable: true });
+    conn.on("open", function () { status("Connected. Waiting for sound…", "warn"); });
+    conn.on("close", lost);
+    conn.on("error", lost);
+  }
+
+  function onPlaying() {
+    status("Playing ✓", "ok");
+    $("eq").style.display = "flex";
+  }
+
+  function lost() {
+    if (leaving) return;
+    $("eq").style.display = "none";
+    status("Main phone disconnected. Reconnecting…", "warn");
+    scheduleRetry();
+  }
+
+  function scheduleRetry() {
+    clearTimeout(retryTimer);
+    if (!leaving) retryTimer = setTimeout(connect, 3000);
+  }
+
+  function leave() {
+    leaving = true;
+    clearTimeout(retryTimer);
+    if (conn) { try { conn.close(); } catch (e) {} }
+    if (peer) { try { peer.destroy(); } catch (e) {} }
+    peer = null; conn = null;
+    player.srcObject = null;
+    if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+    $("eq").style.display = "none";
+    showPlaying(false);
+    status("");
+  }
+
+  joinBtn.addEventListener("click", start);
+  $("leave").addEventListener("click", leave);
+  codeEl.addEventListener("keydown", function (e) { if (e.key === "Enter") start(); });
+
+  var q = new URLSearchParams(location.search).get("room");
+  var saved = null;
+  try { saved = localStorage.getItem("dualspk-room"); } catch (e) {}
+  codeEl.value = (q || saved || "").replace(/\D/g, "").slice(0, 6);
+})();
+</script>
+</body>
+</html>
