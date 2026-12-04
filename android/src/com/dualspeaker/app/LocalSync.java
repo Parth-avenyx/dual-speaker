@@ -84,7 +84,7 @@ class LocalSync {
         if (ms <= 0) { remoteMs = 0; stop(); report(""); return; }
         if (Math.abs(ms - remoteMs) < MIN_ADJUST_MS && active) return;
         remoteMs = ms;
-        if (!active) start();
+        if (!active) { Diag.log("listeners " + ms + " ms behind: starting sync"); start(); }
         if (active) targetFrames = Math.max(0, (int) ((long) ms * rate / 1000) - trackLatencyFrames);
     }
 
@@ -143,6 +143,7 @@ class LocalSync {
     }
 
     private synchronized void giveUp(String why) {
+        Diag.log("sync off: " + why);
         broken = true;
         stop();
         report(why);
@@ -165,6 +166,7 @@ class LocalSync {
                 int s = i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0);
                 String pkg = i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME);
                 if (s == 0 || ctx.getPackageName().equals(pkg)) return;
+                Diag.log("session " + (i.getAction().endsWith("OPEN_AUDIO_EFFECT_CONTROL_SESSION") ? "open " : "close ") + s + " " + pkg);
                 synchronized (LocalSync.this) {
                     if (AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction())) {
                         sessions.add(s);
@@ -201,7 +203,8 @@ class LocalSync {
                     int s = (Integer) cfg.getClass().getMethod("getSessionId").invoke(cfg);
                     AudioAttributes a = (AudioAttributes) cfg.getClass().getMethod("getAudioAttributes").invoke(cfg);
                     if (s > 0 && a.getUsage() == AudioAttributes.USAGE_MEDIA) sessions.add(s);
-                } catch (Throwable ignored) { }
+                    Diag.log("playing session " + s + " usage " + a.getUsage());
+                } catch (Throwable t) { Diag.log("session id hidden: " + t.getClass().getSimpleName()); }
             }
         } catch (Throwable ignored) { }
     }
@@ -217,12 +220,21 @@ class LocalSync {
                     .newInstance(1000, session, null);
             dp.getMethod("setInputGainAllChannelsTo", float.class).invoke(fx, -96f);
             fx.setEnabled(true);
-            if (!fx.hasControl() || !fx.getEnabled()) { fx.release(); return; }
+            if (!fx.hasControl() || !fx.getEnabled()) {
+                Diag.log("mute " + session + ": control=" + fx.hasControl() + " enabled=" + fx.getEnabled());
+                fx.release();
+                return;
+            }
+            Diag.log("mute " + session + ": ok");
             mutes.put(session, fx);
+            if (!verifying) startVerify();
             mutedAt = System.currentTimeMillis();
             soundBeforeMute = mutedAt - lastSoundAt < 500;
             copyOn = true;
-        } catch (Throwable ignored) { }
+        } catch (Throwable t) {
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            Diag.log("mute " + session + " failed: " + c);
+        }
     }
 
     private void unmuteAll() {
@@ -242,6 +254,75 @@ class LocalSync {
                 giveUp("Speakers not in sync: this phone doesn't allow it.");
             } }.start();
         }
+    }
+
+    // ---------------- checking that the music app really went quiet ----------------
+
+    private volatile boolean verifying;
+    private volatile long gapUntil;
+
+    /**
+     * Listens to what this phone actually outputs. For a moment our copy is
+     * left out: if music is still coming out, the music app wasn't silenced and
+     * the speaker would play everything twice, so sync is switched off.
+     */
+    private void startVerify() {
+        verifying = true;
+        new Thread() { public void run() {
+            android.media.audiofx.Visualizer v = null;
+            try {
+                v = new android.media.audiofx.Visualizer(0);
+                v.setMeasurementMode(android.media.audiofx.Visualizer.MEASUREMENT_MODE_PEAK_RMS);
+                v.setEnabled(true);
+                for (int attempt = 0; attempt < 8 && active && !broken; attempt++) {
+                    Thread.sleep(attempt == 0 ? 2500 : 2000);
+                    if (System.currentTimeMillis() - lastSoundAt > 300) continue;   // nothing playing right now
+                    int base = loudest(v, 300);
+                    gapUntil = System.currentTimeMillis() + 450;
+                    Thread.sleep(170);
+                    int gap = quietest(v, 220);
+                    Diag.log("check: with copy " + base + " mB, without " + gap + " mB");
+                    if (base <= -9000) {
+                        giveUp("Speakers not in sync: this phone won't let Dual Speaker check its sound.");
+                        return;
+                    }
+                    if (gap > -4500 && gap > base - 1500) {
+                        giveUp("Speakers not in sync: this phone won't let Dual Speaker quiet the music app (it would echo).");
+                        return;
+                    }
+                    Diag.log("check passed");
+                    return;
+                }
+            } catch (Throwable t) {
+                Diag.log("check failed: " + t);
+                giveUp("Speakers not in sync: this phone won't let Dual Speaker check its sound.");
+            } finally {
+                if (v != null) { try { v.setEnabled(false); v.release(); } catch (Throwable ignored) { } }
+                verifying = false;
+            }
+        } }.start();
+    }
+
+    private static int loudest(android.media.audiofx.Visualizer v, int ms) throws InterruptedException {
+        int best = -9600;
+        android.media.audiofx.Visualizer.MeasurementPeakRms m = new android.media.audiofx.Visualizer.MeasurementPeakRms();
+        for (long end = System.currentTimeMillis() + ms; System.currentTimeMillis() < end; ) {
+            v.getMeasurementPeakRms(m);
+            if (m.mRms > best) best = m.mRms;
+            Thread.sleep(30);
+        }
+        return best;
+    }
+
+    private static int quietest(android.media.audiofx.Visualizer v, int ms) throws InterruptedException {
+        int best = 0;
+        android.media.audiofx.Visualizer.MeasurementPeakRms m = new android.media.audiofx.Visualizer.MeasurementPeakRms();
+        for (long end = System.currentTimeMillis() + ms; System.currentTimeMillis() < end; ) {
+            v.getMeasurementPeakRms(m);
+            if (m.mRms < best) best = m.mRms;
+            Thread.sleep(30);
+        }
+        return best;
     }
 
     // ---------------- delayed playback ----------------
@@ -309,7 +390,8 @@ class LocalSync {
                 }
             }
             try {
-                t.write(have && copyOn ? out : silence, 0, out.length);
+                boolean gap = System.currentTimeMillis() < gapUntil;
+                t.write(have && copyOn && !gap ? out : silence, 0, out.length);
             } catch (Throwable e) {
                 return;
             }

@@ -59,6 +59,19 @@ public class RoomService extends Service {
 
     public static boolean isRunning() { return instance != null; }
 
+    /** Text the user can paste to us when something doesn't work. */
+    public static String report(Context c) {
+        StringBuilder b = new StringBuilder("Dual Speaker report\n");
+        try { b.append("app ").append(c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName); } catch (Throwable ignored) { }
+        b.append(", Android ").append(android.os.Build.VERSION.RELEASE).append(" (").append(android.os.Build.VERSION.SDK_INT).append("), ")
+         .append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL).append('\n');
+        RoomService s = instance;
+        if (s == null) b.append("room not running\n");
+        else if (s.bridge != null) b.append("state ").append(s.bridge.state).append(", listeners ").append(s.bridge.listeners)
+                .append(", ").append(s.bridge.health).append(", sync: ").append(s.syncText).append('\n');
+        return b.append(Diag.dump()).toString();
+    }
+
     public static void stopRoom(Context c) {
         c.stopService(new Intent(c, RoomService.class));
     }
@@ -206,6 +219,7 @@ public class RoomService extends Service {
 
         @JavascriptInterface
         public void state(String st, String room) {
+            if (!st.equals(state)) Diag.log("room " + room + ": " + st);
             state = st;
             update(room);
         }
@@ -233,6 +247,7 @@ public class RoomService extends Service {
         /** Slowest listener's delay in ms (0 = nobody listening). */
         @JavascriptInterface
         public void remoteDelay(int ms) {
+            Diag.log("listener delay " + ms + " ms");
             LocalSync ls = sync;
             if (ls != null) ls.setRemoteDelay(ms);
         }
@@ -241,6 +256,7 @@ public class RoomService extends Service {
 
         @JavascriptInterface
         public void listeners(int n) {
+            Diag.log("listeners: " + n);
             listeners = n;
             update(RoomService.roomCode(RoomService.this));
         }

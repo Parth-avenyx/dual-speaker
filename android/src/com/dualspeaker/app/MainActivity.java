@@ -51,7 +51,9 @@ public class MainActivity extends Activity {
         root.setPadding(p, p, p, p);
         scroll.addView(root);
 
-        root.addView(text("Dual Speaker", 26, true));
+        String ver = "";
+        try { ver = " " + getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Throwable ignored) { }
+        root.addView(text("Dual Speaker" + ver, 26, true));
         root.addView(text("Plays this phone's sound on other phones' speakers too — iPhone or Android, "
                 + "anywhere with internet.", 14, false));
 
@@ -74,6 +76,9 @@ public class MainActivity extends Activity {
             public void onClick(View v) { chooseSpeaker(); }
         }));
 
+        root.addView(button("Copy report (if something's wrong)", new View.OnClickListener() {
+            public void onClick(View v) { copyReport(); }
+        }));
         root.addView(button("Share join link", new View.OnClickListener() {
             public void onClick(View v) { share(); }
         }));
@@ -193,6 +198,12 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             statusView.setText("Open Bluetooth settings and tap the speaker you want.");
         }
+    }
+
+    private void copyReport() {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Dual Speaker report", RoomService.report(this)));
+        android.widget.Toast.makeText(this, "Report copied. Paste it in the chat.", android.widget.Toast.LENGTH_LONG).show();
     }
 
     private void share() {
