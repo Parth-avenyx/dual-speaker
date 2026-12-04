@@ -32,7 +32,7 @@
       var L = e.outputBuffer.getChannelData(0), R = e.outputBuffer.getChannelData(1);
       var n = L.length;
       var s = Android.read(n);
-      if (!s) { L.fill(0); R.fill(0); return; }
+      if (!s) { L.fill(0); R.fill(0); encode(L, R, n); return; }
       var bin = atob(s);
       reads++;
       for (var i = 0, j = 0; i < n; i++, j += 4) {
@@ -42,6 +42,7 @@
         L[i] = fl; R[i] = fr;
         var a = fl < 0 ? -fl : fl; if (a > peak) peak = a;
       }
+      encode(L, R, n);
     };
     proc.connect(dest);   // NOT to ctx.destination: nothing plays on this phone from here
     ctx.resume();
@@ -54,19 +55,65 @@
     }, 1000);
   }
 
+  // ---- our own sound packets: Opus, 10 ms each, numbered ----
+  // Sent this way (not as a WebRTC track) so the listener controls its own
+  // buffer and the delay can't build up.
+  var encoder = null, encSamples = 0, seq = 0;
+  function encode(L, R, n) {
+    if (!encoder || encoder.state !== "configured") return;
+    try {
+      var data = new Float32Array(n * 2);
+      data.set(L, 0); data.set(R, n);
+      var ad = new AudioData({ format: "f32-planar", sampleRate: ctx.sampleRate, numberOfFrames: n,
+        numberOfChannels: 2, timestamp: Math.round(encSamples * 1e6 / ctx.sampleRate), data: data });
+      encSamples += n;
+      encoder.encode(ad);
+      ad.close();
+    } catch (e) {}
+  }
+  function setupEncoder() {
+    if (typeof AudioEncoder === "undefined") return Promise.resolve(false);
+    var base = { codec: "opus", sampleRate: ctx.sampleRate, numberOfChannels: 2, bitrate: 128000 };
+    var tries = [Object.assign({ opus: { frameDuration: 10000, complexity: 5 } }, base), base];
+    function attempt(i) {
+      if (i >= tries.length) return Promise.resolve(false);
+      return AudioEncoder.isConfigSupported(tries[i]).then(function (r) {
+        if (!r.supported) return attempt(i + 1);
+        encoder = new AudioEncoder({
+          output: function (chunk) {
+            if (!hostRoom) return;
+            var buf = new Uint8Array(8 + chunk.byteLength), v = new DataView(buf.buffer);
+            v.setUint32(0, seq++ >>> 0);
+            v.setUint32(4, Math.round(chunk.timestamp * 48 / 1000) >>> 0);
+            chunk.copyTo(buf.subarray(8));
+            hostRoom.send(buf.buffer);
+          },
+          error: function () { encoder = null; }
+        });
+        encoder.configure(tries[i]);
+        return true;
+      }, function () { return attempt(i + 1); });
+    }
+    return attempt(0).catch(function () { return false; });
+  }
+
   // ---- room ----
   var hostRoom = null;
   try {
     startAudio();
-    hostRoom = DualRoom.host(room, dest.stream, {
-      onState: function (up) { Android.state(up > 0 ? "live" : "offline", room); },
-      onListeners: report
+    setupEncoder().then(function (packets) {
+      hostRoom = DualRoom.host(room, dest.stream, {
+        packets: packets,
+        onState: function (up) { Android.state(up > 0 ? "live" : "offline", room); },
+        onListeners: report
+      });
     });
   } catch (e) {
     Android.state("error:" + e.message, room);
   }
   window.dualStop = function () {
     try { hostRoom && hostRoom.stop(); } catch (e) {}
+    try { encoder && encoder.close(); } catch (e) {}
     try { ctx.close(); } catch (e) {}
   };
 })();

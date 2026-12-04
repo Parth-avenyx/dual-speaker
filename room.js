@@ -280,6 +280,8 @@
   /**
    * opts.onState(upCount)   how many of the message services are reachable
    * opts.onListeners(list)  [{id, delay}]
+   * opts.packets            true: send sound as our own packets (see send());
+   *                         false: as a normal WebRTC audio track
    */
   function host(code, stream, opts) {
     var listeners = {};
@@ -301,7 +303,13 @@
       var pc = newPc(), s = rid(4);
       var L = { pc: pc, s: s, connected: false, delay: 0, pending: [], created: Date.now() };
       listeners[id] = L;
-      stream.getTracks().forEach(function (t) { pc.addTrack(t, stream); });
+      if (opts.packets) {
+        // unordered and never resent: a late packet is useless, and must not hold up the next ones
+        L.audio = pc.createDataChannel("audio", { ordered: false, maxRetransmits: 0 });
+        L.audio.binaryType = "arraybuffer";
+      } else {
+        stream.getTracks().forEach(function (t) { pc.addTrack(t, stream); });
+      }
       var dc = pc.createDataChannel("ctl");
       dc.onmessage = function (ev) {
         try {
@@ -344,6 +352,13 @@
       }
     }, function (up) { opts.onState && opts.onState(up); });
     return {
+      /** Send one sound packet to every listener (skipped for a listener whose link is backed up). */
+      send: function (buf) {
+        for (var k in listeners) {
+          var a = listeners[k].audio;
+          if (a && a.readyState === "open" && a.bufferedAmount < 16384) { try { a.send(buf); } catch (e) {} }
+        }
+      },
       stop: function () {
         Object.keys(listeners).forEach(function (k) { try { listeners[k].pc.close(); } catch (e) {} });
         listeners = {};
@@ -356,7 +371,8 @@
 
   /**
    * opts.onState(state, upCount)  "connecting" | "no-host" | "offline" | "connected" | "lost"
-   * opts.onStream(stream, pc)
+   * opts.onStream(stream, pc)        sound as a WebRTC track
+   * opts.onPackets(channel, pc)      sound as our own packets on a data channel
    */
   function join(code, opts) {
     var myId = rid(8), sig, pc = null, cur = null, pending = [], dc = null, helloTimer = null, left = false;
@@ -399,7 +415,12 @@
           var st = e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]);
           opts.onStream && opts.onStream(st, my);
         };
-        pc.ondatachannel = function (e) { dc = e.channel; };
+        pc.ondatachannel = function (e) {
+          if (e.channel.label === "audio") {
+            e.channel.binaryType = "arraybuffer";
+            opts.onPackets && opts.onPackets(e.channel, my);
+          } else dc = e.channel;
+        };
         pc.onicecandidate = function (e) { if (e.candidate && my === pc) sig.send("host", { t: "ice", s: cur, c: e.candidate.toJSON() }); };
         pc.onconnectionstatechange = function () {
           if (my !== pc) return;
