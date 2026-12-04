@@ -60,6 +60,7 @@
     <button id="tap">Tap to start sound</button>
     <div id="meter"><div id="meterBar"></div></div>
     <div id="meterText"></div>
+    <div id="delayText" style="font-size:12px;color:#6f767d;min-height:1.1em"></div>
     <button id="pick" class="secondary">Choose speaker</button>
     <div id="pickHint" class="hint" style="display:none;margin-top:10px"></div>
     <button id="leave" class="secondary">Leave</button>
@@ -173,7 +174,50 @@
     }, 250);
   }
 
+  // Keep the delay as small as the network allows, and show it.
+  var statsTimer = null;
+  function lowLatency(call) {
+    clearInterval(statsTimer);
+    var pc = call.peerConnection;
+    if (!pc) return;
+    var tune = function () {
+      try {
+        pc.getReceivers().forEach(function (r) {
+          try { if ("jitterBufferTarget" in r) r.jitterBufferTarget = 0; } catch (e) {}
+          try { if ("playoutDelayHint" in r) r.playoutDelayHint = 0; } catch (e) {}
+        });
+      } catch (e) {}
+    };
+    tune();
+    var lastDelay = 0, lastCount = 0;
+    statsTimer = setInterval(function () {
+      tune();
+      if (!pc.getStats) return;
+      pc.getStats().then(function (rep) {
+        var rtt = null, jb = null, relay = false, pairs = {}, cands = {};
+        rep.forEach(function (x) { if (x.type === "local-candidate" || x.type === "remote-candidate") cands[x.id] = x; });
+        rep.forEach(function (x) {
+          if (x.type === "inbound-rtp" && (x.kind === "audio" || x.mediaType === "audio") && x.jitterBufferEmittedCount) {
+            var dd = x.jitterBufferDelay - lastDelay, dc = x.jitterBufferEmittedCount - lastCount;
+            if (dc > 0) jb = dd / dc;
+            lastDelay = x.jitterBufferDelay; lastCount = x.jitterBufferEmittedCount;
+          }
+          if (x.type === "candidate-pair" && x.state === "succeeded" && (x.nominated || x.selected)) {
+            if (x.currentRoundTripTime != null) rtt = x.currentRoundTripTime;
+            var l = cands[x.localCandidateId], r = cands[x.remoteCandidateId];
+            if ((l && l.candidateType === "relay") || (r && r.candidateType === "relay")) relay = true;
+          }
+        });
+        if (jb == null && rtt == null) return;
+        var ms = Math.round(((jb || 0) + (rtt || 0) / 2) * 1000 + 60);
+        $("delayText").textContent = "Delay behind main phone \u2248 " + ms + " ms" + (relay ? " (going through a relay server: slower)" : " (direct)");
+      }).catch(function () {});
+    }, 2000);
+  }
+
   function stopMeter() {
+    clearInterval(statsTimer);
+    $("delayText").textContent = "";
     if (meterTimer) clearInterval(meterTimer);
     meterTimer = null;
     $("meter").style.display = "none";
@@ -209,7 +253,7 @@
     peer.on("open", dial);
     peer.on("call", function (call) {
       call.answer(undefined, { sdpTransform: hifi });
-      call.on("stream", playStream);
+      call.on("stream", function (stream) { playStream(stream); lowLatency(call); });
       call.on("close", lost);
       call.on("error", lost);
     });

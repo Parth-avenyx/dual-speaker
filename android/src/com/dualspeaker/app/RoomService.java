@@ -209,8 +209,8 @@ public class RoomService extends Service {
             String meter;
             if (!"running".equals(engine)) {
                 meter = "Audio engine: " + engine + " (waking it up...)";
-            } else if (readsPerSec < 20) {
-                meter = "Audio engine is being slowed down by the phone (" + readsPerSec + "/47). "
+            } else if (readsPerSec < 40) {
+                meter = "Audio engine is being slowed down by the phone (" + readsPerSec + "/94). "
                         + "Keep Dual Speaker open on screen.";
             } else if (level < 0.003f) {
                 meter = "Sending: silence. Play something, or that app blocks sharing its sound.";

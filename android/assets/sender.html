@@ -29,7 +29,7 @@
     ctx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
     dest = ctx.createMediaStreamDestination();
     dest.channelCount = 2;
-    proc = ctx.createScriptProcessor(1024, 1, 2);
+    proc = ctx.createScriptProcessor(512, 1, 2);
     var silent = ctx.createConstantSource ? ctx.createConstantSource() : null;
     if (silent) { silent.offset.value = 0; silent.connect(proc); silent.start(); }
     proc.onaudioprocess = function (e) {
