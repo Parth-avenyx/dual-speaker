@@ -18,6 +18,10 @@
     "wss://mqtt.eclipseprojects.io/mqtt"
   ];
   var PEERJS_SERVER = "wss://0.peerjs.com/peerjs";
+  // Our own relay on Cloudflare (cloud/): the normal way the sound travels.
+  // Phone-to-phone is the backup when it can't be reached.
+  var CLOUD_URL = "/*CLOUD_URL*/";
+  if (CLOUD_URL.indexOf("/*") === 0) CLOUD_URL = "";
 
   var ICE_SERVERS = [
     { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
@@ -34,6 +38,7 @@
       var t = global.DUAL_TEST || {};
       MQTT_BROKERS = (t.mqtt || q.get("mqtt") || "").split(",").filter(Boolean);
       PEERJS_SERVER = t.pj || q.get("pj") || "";
+      CLOUD_URL = t.cloud || q.get("cloud") || "";
       ICE_SERVERS = [];
     }
   } catch (e) {}
@@ -210,6 +215,78 @@
     this.ws = null; this.up = false;
   };
 
+  // ---------------- the cloud relay ----------------
+
+  function CloudLink(url, onMsg, onUp) {
+    this.url = url; this.onMsg = onMsg; this.onUp = onUp;
+    this.ws = null; this.up = false; this.closed = false; this.backoff = 500; this.rtt = null;
+    this.connect();
+  }
+  CloudLink.prototype.connect = function () {
+    var self = this;
+    if (self.closed) return;
+    var ws;
+    try { ws = new WebSocket(self.url); } catch (e) { return self.retry(); }
+    ws.binaryType = "arraybuffer";
+    self.ws = ws;
+    ws.onopen = function () {
+      self.up = true; self.backoff = 500; self.onUp(true);
+      self.ping = setInterval(function () { self.send(JSON.stringify({ t: "ping", at: performance.now() })); }, 2000);
+    };
+    ws.onmessage = function (ev) {
+      if (typeof ev.data === "string") {
+        var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.t === "pong") {
+          var r = (performance.now() - m.at) / 1000;
+          self.rtt = self.rtt == null ? r : self.rtt * 0.7 + r * 0.3;
+          return;
+        }
+        self.onMsg(m);
+      } else self.onMsg(ev.data);
+    };
+    ws.onclose = ws.onerror = function () {
+      if (self.ws !== ws) return;
+      self.ws = null; clearInterval(self.ping);
+      if (self.up) { self.up = false; self.onUp(false); }
+      self.retry();
+    };
+  };
+  CloudLink.prototype.retry = function () {
+    var self = this;
+    if (self.closed) return;
+    clearTimeout(self.rt);
+    self.rt = setTimeout(function () { self.connect(); }, self.backoff);
+    self.backoff = Math.min(self.backoff * 2, 8000);
+  };
+  CloudLink.prototype.send = function (d) {
+    try { if (this.ws && this.ws.readyState === 1 && this.ws.bufferedAmount < 65536) this.ws.send(d); } catch (e) {}
+  };
+  CloudLink.prototype.close = function () {
+    this.closed = true; clearTimeout(this.rt); clearInterval(this.ping);
+    if (this.ws) { try { this.ws.close(); } catch (e) {} }
+    this.ws = null; this.up = false;
+  };
+
+  // Packets travel to the relay two at a time (fewer messages): [u16 length][packet]...
+  function packBatch(list) {
+    var total = 0, i;
+    for (i = 0; i < list.length; i++) total += 2 + list[i].byteLength;
+    var out = new Uint8Array(total), v = new DataView(out.buffer), p = 0;
+    for (i = 0; i < list.length; i++) {
+      v.setUint16(p, list[i].byteLength); p += 2;
+      out.set(new Uint8Array(list[i]), p); p += list[i].byteLength;
+    }
+    return out.buffer;
+  }
+  function unpackBatch(buf, each) {
+    var v = new DataView(buf), p = 0;
+    while (p + 2 <= buf.byteLength) {
+      var n = v.getUint16(p); p += 2;
+      if (p + n > buf.byteLength) return;
+      each(buf.slice(p, p + n)); p += n;
+    }
+  }
+
   // ---------------- signalling: every message goes out on every transport ----------------
 
   // to: "host" or a listener id
@@ -285,11 +362,33 @@
    */
   function host(code, stream, opts) {
     var listeners = {};
-    var sig;
+    var sig, cloud = null, cloudListeners = {}, batch = [], sigUp = 0;
     function report() {
       var list = Object.keys(listeners).filter(function (k) { return listeners[k].connected; })
         .map(function (k) { return { id: k, delay: listeners[k].delay || 0 }; });
+      Object.keys(cloudListeners).forEach(function (k) { list.push({ id: "c" + k, delay: cloudListeners[k].delay || 0 }); });
       opts.onListeners && opts.onListeners(list);
+    }
+    function stateChanged() { opts.onState && opts.onState(sigUp + (cloud && cloud.up ? 1 : 0)); }
+    if (CLOUD_URL) {
+      roomKeys(code).then(function (k) {
+        if (!sig) return;
+        cloud = new CloudLink(CLOUD_URL + "/r/" + k.topic + "?role=host", function (m) {
+          if (!m || typeof m !== "object" || m instanceof ArrayBuffer) return;
+          if (m.t === "listeners") {
+            var next = {};
+            (m.ids || []).forEach(function (id) { next[id] = cloudListeners[id] || { delay: 0 }; });
+            cloudListeners = next;
+            report();
+          } else if (m.t === "delay" && cloudListeners[m.id] && m.ms > 0 && m.ms < 3000) {
+            cloudListeners[m.id].delay = m.ms;
+            report();
+          }
+        }, function (up) {
+          if (!up) { cloudListeners = {}; report(); }
+          stateChanged();
+        });
+      });
     }
     function drop(id, L) {
       if (listeners[id] !== L) return;
@@ -350,10 +449,14 @@
       } else if (m.t === "bye" && L) {
         drop(m.from, L);
       }
-    }, function (up) { opts.onState && opts.onState(up); });
+    }, function (up) { sigUp = up; stateChanged(); });
     return {
       /** Send one sound packet to every listener (skipped for a listener whose link is backed up). */
       send: function (buf) {
+        if (cloud && cloud.up && Object.keys(cloudListeners).length) {
+          batch.push(buf);
+          if (batch.length >= 2) { cloud.send(packBatch(batch)); batch = []; }
+        } else batch = [];
         for (var k in listeners) {
           var a = listeners[k].audio;
           if (a && a.readyState === "open" && a.bufferedAmount < 16384) { try { a.send(buf); } catch (e) {} }
@@ -363,6 +466,8 @@
         Object.keys(listeners).forEach(function (k) { try { listeners[k].pc.close(); } catch (e) {} });
         listeners = {};
         sig.close();
+        if (cloud) cloud.close();
+        sig = null;
       }
     };
   }
@@ -377,10 +482,11 @@
   function join(code, opts) {
     var myId = rid(8), sig, pc = null, cur = null, pending = [], dc = null, helloTimer = null, left = false;
     var sentHello = 0, up = 0, connected = false, first = true;
+    var cloud = null, cloudPlaying = false, cloudCh = { onmessage: null, label: "audio" }, p2pOn = !CLOUD_URL, fallbackTimer = null;
 
     function state(s) { opts.onState && opts.onState(s, up); }
     function hello() {
-      if (left || connected) return;
+      if (left || connected || !p2pOn) return;
       sig.send("host", { t: "hello", fresh: first });
       first = false;
       sentHello++;
@@ -388,6 +494,7 @@
       else if (sentHello > 3 && !pc) state("no-host");
     }
     function startHello() {
+      if (!p2pOn) return;
       clearInterval(helloTimer);
       sentHello = 0;
       hello();
@@ -402,9 +509,19 @@
       first = true;
       startHello();
     }
+    // Use phone-to-phone only if the cloud relay isn't delivering sound.
+    function fallbackSoon() {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = setTimeout(function () {
+        if (left || cloudPlaying || p2pOn) return;
+        p2pOn = true;
+        startHello();
+      }, 6000);
+    }
 
     sig = new Signal(code, myId, false, function (m) {
       if (left) return;
+      if (m.t === "offer" && cloudPlaying) return;
       if (m.t === "offer") {
         closePc();
         cur = m.s;
@@ -445,15 +562,50 @@
       }
     }, function (n) {
       up = n;
-      if (!connected) state(n === 0 ? "offline" : (pc ? "connecting" : "searching"));
+      if (!connected && p2pOn) state(n === 0 ? "offline" : (pc ? "connecting" : "searching"));
     });
     startHello();
 
+    if (CLOUD_URL) {
+      state("searching");
+      fallbackSoon();
+      roomKeys(code).then(function (k) {
+        if (left) return;
+        cloud = new CloudLink(CLOUD_URL + "/r/" + k.topic + "?role=listener&id=" + myId, function (m) {
+          if (left) return;
+          if (m instanceof ArrayBuffer) {
+            if (pc && connected) return;                     // already playing phone-to-phone
+            if (!cloudPlaying) {
+              cloudPlaying = true; connected = true;
+              clearTimeout(fallbackTimer); clearInterval(helloTimer);
+              state("connected");
+              opts.onPackets && opts.onPackets(cloudCh, null);
+            }
+            unpackBatch(m, function (pkt) { if (cloudCh.onmessage) cloudCh.onmessage({ data: pkt }); });
+          } else if (m.t === "host" && !m.up && !pc) {
+            if (cloudPlaying) { cloudPlaying = false; connected = false; state("lost"); }
+            state("no-host");
+          }
+        }, function (isUp) {
+          if (isUp) { if (!connected) state("searching"); return; }
+          if (cloudPlaying) { cloudPlaying = false; connected = false; state("lost"); }
+          fallbackSoon();
+        });
+      });
+    }
+
     return {
-      sendDelay: function (ms) { try { if (dc && dc.readyState === "open") dc.send(JSON.stringify({ delay: ms })); } catch (e) {} },
+      sendDelay: function (ms) {
+        if (cloudPlaying && cloud) { cloud.send(JSON.stringify({ t: "delay", ms: ms })); return; }
+        try { if (dc && dc.readyState === "open") dc.send(JSON.stringify({ delay: ms })); } catch (e) {}
+      },
+      /** Round trip to the cloud relay (s), or null when not playing through it. */
+      cloudRtt: function () { return cloudPlaying && cloud ? cloud.rtt : null; },
       leave: function () {
         left = true;
         clearInterval(helloTimer);
+        clearTimeout(fallbackTimer);
+        if (cloud) cloud.close();
         var s = sig;
         s.send("host", { t: "bye" }).then(function () { setTimeout(function () { s.close(); }, 800); }, function () { s.close(); });
         closePc();

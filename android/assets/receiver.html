@@ -13,7 +13,7 @@
   var code = Android.joinCode();
   var actx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
   var link = null, analyser = null, silentFor = 0, playing = false;
-  var player = new DualPlayer(actx, { sendDelay: function (ms) { if (link) link.sendDelay(ms); } });
+  var player = new DualPlayer(actx, { sendDelay: function (ms) { if (link) link.sendDelay(ms); }, getRtt: function () { return link && link.cloudRtt(); } });
   var audioEl = document.getElementById("player");
 
   function meter(node) {

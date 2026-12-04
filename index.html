@@ -73,8 +73,8 @@
 </main>
 
 <script src="opus-decoder.min.js?v=1"></script>
-<script src="room.js?v=4"></script>
-<script src="player.js?v=1"></script>
+<script src="room.js?v=5"></script>
+<script src="player.js?v=2"></script>
 <script>
 (function () {
   "use strict";
@@ -153,7 +153,7 @@
   // ---------- sound as our own packets (the normal way): see player.js ----------
   var dp = null, packetMode = false, curChannel = null;
   function getPlayer() {
-    if (!dp) dp = new DualPlayer(actx, { sendDelay: function (ms) { if (link) link.sendDelay(ms); } });
+    if (!dp) dp = new DualPlayer(actx, { sendDelay: function (ms) { if (link) link.sendDelay(ms); }, getRtt: function () { return link && link.cloudRtt(); } });
     return dp;
   }
 

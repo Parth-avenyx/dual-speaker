@@ -47,6 +47,7 @@
   /**
    * actx: a running AudioContext (48 kHz if possible).
    * opts.sendDelay(ms): called every second with how far behind the main phone this plays.
+   * opts.getRtt(): round trip (s) through the cloud relay, when there is no peer connection.
    */
   function DualPlayer(actx, opts) {
     this.actx = actx; this.opts = opts || {};
@@ -119,7 +120,23 @@
   DualPlayer.prototype.watch = function (pc) {
     var self = this;
     clearInterval(self.statsTimer);
-    if (!pc) return;
+    var lastDelay = 0, lastCount = 0, recent = [];
+    var send = function (jb, rtt) {
+      // typical values when the browser doesn't report one, so the main phone always gets a number
+      if (self.packetMode) jb = self.bufferedMs / 1000 + 0.03;     // our buffer + encoding
+      var ms = Math.round(((jb == null ? 0.12 : jb) + (rtt == null ? 0.08 : rtt) / 2) * 1000 + 60);
+      recent.push(ms); if (recent.length > 3) recent.shift();
+      var sorted = recent.slice().sort(function (a, b) { return a - b; });
+      self.opts.sendDelay && self.opts.sendDelay(sorted[Math.floor(sorted.length / 2)]);   // median: ignore spikes
+    };
+    if (!pc) {
+      // through the cloud relay: two legs (main phone -> relay -> here), each about one of our round trips / 2
+      self.statsTimer = setInterval(function () {
+        var r = self.opts.getRtt ? self.opts.getRtt() : null;
+        send(null, r == null ? null : r * 2);
+      }, 1000);
+      return;
+    }
     var tune = function () {
       try {
         pc.getReceivers().forEach(function (r) {
@@ -129,17 +146,8 @@
       } catch (e) {}
     };
     tune();
-    var lastDelay = 0, lastCount = 0, recent = [];
     self.statsTimer = setInterval(function () {
       tune();
-      var send = function (jb, rtt) {
-        // typical values when the browser doesn't report one, so the main phone always gets a number
-        if (self.packetMode) jb = self.bufferedMs / 1000 + 0.03;     // our buffer + encoding
-        var ms = Math.round(((jb == null ? 0.12 : jb) + (rtt == null ? 0.08 : rtt) / 2) * 1000 + 60);
-        recent.push(ms); if (recent.length > 3) recent.shift();
-        var sorted = recent.slice().sort(function (a, b) { return a - b; });
-        self.opts.sendDelay && self.opts.sendDelay(sorted[Math.floor(sorted.length / 2)]);   // median: ignore spikes
-      };
       if (!pc.getStats) { send(null, null); return; }
       pc.getStats().then(function (rep) {
         var rtt = null, jb = null, selected = null;
