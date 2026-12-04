@@ -70,6 +70,10 @@ public class MainActivity extends Activity {
         startBtn.setTextSize(22);
         root.addView(startBtn);
 
+        root.addView(button("Choose speaker", new View.OnClickListener() {
+            public void onClick(View v) { chooseSpeaker(); }
+        }));
+
         root.addView(button("Share join link", new View.OnClickListener() {
             public void onClick(View v) { share(); }
         }));
@@ -179,6 +183,16 @@ public class MainActivity extends Activity {
         }
         statusView.setText("Opening room " + RoomService.roomCode(this) + "…");
         startBtn.setText("STOP");
+    }
+
+    /** Opens Android's own screen for picking the Bluetooth speaker this phone plays on. */
+    private void chooseSpeaker() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS));
+            statusView.setText("Tap the speaker you want this phone to play on, then come back.");
+        } catch (Throwable t) {
+            statusView.setText("Open Bluetooth settings and tap the speaker you want.");
+        }
     }
 
     private void share() {

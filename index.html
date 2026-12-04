@@ -60,6 +60,8 @@
     <button id="tap">Tap to start sound</button>
     <div id="meter"><div id="meterBar"></div></div>
     <div id="meterText"></div>
+    <button id="pick" class="secondary">Choose speaker</button>
+    <div id="pickHint" class="hint" style="display:none;margin-top:10px"></div>
     <button id="leave" class="secondary">Leave</button>
   </div>
 
@@ -267,6 +269,17 @@
     status("");
   }
 
+  $("pick").addEventListener("click", function () {
+    var hint = $("pickHint");
+    if (player.webkitShowPlaybackTargetPicker) {
+      try { player.webkitShowPlaybackTargetPicker(); hint.style.display = "none"; return; } catch (e) {}
+    }
+    var iOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    hint.textContent = iOS
+      ? "Open Control Center, press and hold the music box, tap the AirPlay icon, and pick your speaker."
+      : "Swipe down from the top, tap the media output icon on the player (or open Bluetooth), and pick your speaker.";
+    hint.style.display = "block";
+  });
   $("tap").addEventListener("click", function () {
     unlockAudio();
     if (curStream) playStream(curStream);
