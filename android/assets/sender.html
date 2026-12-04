@@ -11,6 +11,7 @@
   var room = Android.roomCode();
   var listeners = {};
   var idTakenTries = 0;
+  var reads = 0, peak = 0;
 
   function hifi(sdp) {
     return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec=1.*)/g, function (m, pt, params) {
@@ -37,16 +38,24 @@
       var s = Android.read(n);
       if (!s) { L.fill(0); R.fill(0); return; }
       var bin = atob(s);
+      reads++;
       for (var i = 0, j = 0; i < n; i++, j += 4) {
         var l = bin.charCodeAt(j) | (bin.charCodeAt(j + 1) << 8);
         var r = bin.charCodeAt(j + 2) | (bin.charCodeAt(j + 3) << 8);
-        L[i] = (l > 32767 ? l - 65536 : l) / 32768;
-        R[i] = (r > 32767 ? r - 65536 : r) / 32768;
+        var fl = (l > 32767 ? l - 65536 : l) / 32768, fr = (r > 32767 ? r - 65536 : r) / 32768;
+        L[i] = fl; R[i] = fr;
+        var a = fl < 0 ? -fl : fl; if (a > peak) peak = a;
       }
     };
     proc.connect(dest);   // NOT to ctx.destination: nothing plays on this phone from here
     ctx.resume();
     Android.ready(ctx.sampleRate);
+    // health report every second (and keep the audio engine awake)
+    setInterval(function () {
+      if (ctx.state !== "running") { try { ctx.resume(); } catch (e) {} }
+      Android.health(ctx.state, reads, peak);
+      reads = 0; peak = 0;
+    }, 1000);
   }
 
   // ---- room ----

@@ -39,6 +39,10 @@
   .eq span { width: 6px; background: #81c995; border-radius: 3px; animation: b 1s infinite ease-in-out; }
   .eq span:nth-child(2){animation-delay:.15s}.eq span:nth-child(3){animation-delay:.3s}.eq span:nth-child(4){animation-delay:.45s}
   @keyframes b { 0%,100%{height:6px} 50%{height:26px} }
+  #meter { display:none; margin: 16px auto 0; height: 14px; width: 100%; background:#2a2f35; border-radius:7px; overflow:hidden; }
+  #meter div { height:100%; width:0; background:#81c995; transition: width .2s; }
+  #meterText { margin-top:8px; font-size:14px; color:#9aa0a6; min-height:1.2em; }
+  #tap { display:none; background:#81c995; color:#0b2412; font-size:24px; padding:22px; }
 </style>
 </head>
 <body>
@@ -53,6 +57,9 @@
   <div id="playView" style="display:none">
     <div id="room" style="font-size:15px;color:#9aa0a6">Room</div>
     <div class="eq" id="eq"><span></span><span></span><span></span><span></span></div>
+    <button id="tap">Tap to start sound</button>
+    <div id="meter"><div id="meterBar"></div></div>
+    <div id="meterText"></div>
     <button id="leave" class="secondary">Leave</button>
   </div>
 
@@ -71,6 +78,18 @@
   var $ = function (id) { return document.getElementById(id); };
   var codeEl = $("code"), joinBtn = $("join"), statusEl = $("status"), player = $("player");
   var peer = null, conn = null, room = null, wakeLock = null, retryTimer = null, leaving = false;
+  var actx = null, analyser = null, meterTimer = null, silentFor = 0, curStream = null;
+  // 0.1 s of silence as a WAV, used to unlock the audio element on iOS
+  var SILENT_WAV = (function () {
+    var n = 4410, b = new Uint8Array(44 + n * 2), v = new DataView(b.buffer);
+    function str(o, s) { for (var i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i); }
+    str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 44100, true);
+    v.setUint32(28, 88200, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    str(36, "data"); v.setUint32(40, n * 2, true);
+    var s = ""; for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    return "data:audio/wav;base64," + btoa(s);
+  })();
 
   // Stereo music quality for Opus
   function hifi(sdp) {
@@ -96,10 +115,67 @@
   // Unlock audio playback inside the user's tap (required by iOS Safari).
   function unlockAudio() {
     try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && !actx) actx = new AC();
+      if (actx) {
+        actx.resume();
+        var buf = actx.createBuffer(1, 1, 22050), src = actx.createBufferSource();
+        src.buffer = buf; src.connect(actx.destination); src.start(0);
+      }
+    } catch (e) {}
+    try {
       player.muted = false;
+      player.src = SILENT_WAV;
       var p = player.play();
       if (p && p.catch) p.catch(function () {});
     } catch (e) {}
+  }
+
+  function playStream(stream) {
+    curStream = stream;
+    try { player.removeAttribute("src"); } catch (e) {}
+    player.srcObject = stream;
+    player.muted = false;
+    var p = player.play();
+    var ok = function () { $("tap").style.display = "none"; onPlaying(); };
+    if (p && p.then) {
+      p.then(ok).catch(function () {
+        status("Tap the green button to start the sound.", "warn");
+        $("tap").style.display = "block";
+      });
+    } else { ok(); }
+    startMeter(stream);
+  }
+
+  function startMeter(stream) {
+    stopMeter();
+    try {
+      if (!actx) return;
+      actx.resume();
+      analyser = actx.createAnalyser();
+      analyser.fftSize = 1024;
+      actx.createMediaStreamSource(stream).connect(analyser);   // measuring only, not played twice
+    } catch (e) { return; }
+    $("meter").style.display = "block";
+    var data = new Float32Array(analyser.fftSize);
+    silentFor = 0;
+    meterTimer = setInterval(function () {
+      analyser.getFloatTimeDomainData(data);
+      var sum = 0; for (var i = 0; i < data.length; i++) sum += data[i] * data[i];
+      var rms = Math.sqrt(sum / data.length);
+      $("meterBar").style.width = Math.min(100, Math.round(Math.sqrt(rms) * 160)) + "%";
+      if (rms < 0.0015) silentFor += 0.25; else silentFor = 0;
+      $("meterText").textContent = silentFor >= 3
+        ? "Connected, but no sound is arriving. Check the main phone's 'Sending' meter."
+        : (rms >= 0.0015 ? "Receiving sound" : "");
+    }, 250);
+  }
+
+  function stopMeter() {
+    if (meterTimer) clearInterval(meterTimer);
+    meterTimer = null;
+    $("meter").style.display = "none";
+    $("meterText").textContent = "";
   }
 
   function showPlaying(on) {
@@ -131,16 +207,7 @@
     peer.on("open", dial);
     peer.on("call", function (call) {
       call.answer(undefined, { sdpTransform: hifi });
-      call.on("stream", function (stream) {
-        player.srcObject = stream;
-        var p = player.play();
-        if (p && p.catch) p.catch(function () {
-          status("Tap the button below to start the sound.", "warn");
-          var b = $("leave"); b.textContent = "Start sound";
-          b.onclick = function () { b.textContent = "Leave"; b.onclick = leave; player.play(); onPlaying(); };
-        });
-        onPlaying();
-      });
+      call.on("stream", playStream);
       call.on("close", lost);
       call.on("error", lost);
     });
@@ -174,6 +241,7 @@
   function lost() {
     if (leaving) return;
     $("eq").style.display = "none";
+    stopMeter();
     status("Main phone disconnected. Reconnecting…", "warn");
     scheduleRetry();
   }
@@ -190,12 +258,19 @@
     if (peer) { try { peer.destroy(); } catch (e) {} }
     peer = null; conn = null;
     player.srcObject = null;
+    curStream = null;
+    stopMeter();
+    $("tap").style.display = "none";
     if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
     $("eq").style.display = "none";
     showPlaying(false);
     status("");
   }
 
+  $("tap").addEventListener("click", function () {
+    unlockAudio();
+    if (curStream) playStream(curStream);
+  });
   joinBtn.addEventListener("click", start);
   $("leave").addEventListener("click", leave);
   codeEl.addEventListener("keydown", function (e) { if (e.key === "Enter") start(); });

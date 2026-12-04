@@ -152,6 +152,8 @@ public class RoomService extends Service {
     private class Bridge {
         private volatile int listeners;
         private volatile String state = "";
+        private volatile String health = "";
+        private String lastNotif = "";
 
         @JavascriptInterface
         public String roomCode() { return RoomService.roomCode(RoomService.this); }
@@ -203,6 +205,26 @@ public class RoomService extends Service {
         }
 
         @JavascriptInterface
+        public void health(String engine, int readsPerSec, float level) {
+            String meter;
+            if (!"running".equals(engine)) {
+                meter = "Audio engine: " + engine + " (waking it up...)";
+            } else if (readsPerSec < 20) {
+                meter = "Audio engine is being slowed down by the phone (" + readsPerSec + "/47). "
+                        + "Keep Dual Speaker open on screen.";
+            } else if (level < 0.003f) {
+                meter = "Sending: silence. Play something, or that app blocks sharing its sound.";
+            } else {
+                int bars = Math.max(1, Math.min(10, (int) Math.round(Math.sqrt(level) * 10)));
+                StringBuilder sb = new StringBuilder("Sending sound: ");
+                for (int i = 0; i < 10; i++) sb.append(i < bars ? '\u2588' : '\u2591');
+                meter = sb.toString();
+            }
+            health = meter;
+            update(RoomService.roomCode(RoomService.this));
+        }
+
+        @JavascriptInterface
         public void listeners(int n) {
             listeners = n;
             update(RoomService.roomCode(RoomService.this));
@@ -224,7 +246,9 @@ public class RoomService extends Service {
             } else {
                 text = "Problem: " + state;
             }
-            Hub.post(text, true);
+            Hub.post(health.length() > 0 && state.equals("live") ? text + "\n\n" + health : text, true);
+            if (text.equals(lastNotif)) return;
+            lastNotif = text;
             final String n = text;
             main.post(new Runnable() {
                 public void run() {
