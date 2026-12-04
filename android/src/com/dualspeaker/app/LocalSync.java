@@ -295,7 +295,9 @@ class LocalSync {
                     } else if (fifoCount < chunk) {
                         primed = false;                              // ran dry: refill to target
                     }
-                    have = primed && fifoCount >= chunk;
+                    // listeners fell further behind: pause briefly so this speaker waits for them
+                    boolean wait = primed && fifoCount + slack < target;
+                    have = primed && !wait && fifoCount >= chunk;
                     if (have) {
                         for (int i = 0; i < chunk; i++) {
                             out[2 * i] = fifo[fifoRead * 2];

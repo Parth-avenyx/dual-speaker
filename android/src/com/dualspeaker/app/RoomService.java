@@ -138,7 +138,7 @@ public class RoomService extends Service {
         } catch (Throwable ignored) { }
         bridge = new Bridge();
         web.addJavascriptInterface(bridge, "Android");
-        String html = asset("sender.html").replace("/*PEERJS*/", asset("peerjs.min.js"));
+        String html = asset("sender.html").replace("/*ROOM*/", asset("room.js"));
         web.loadDataWithBaseURL("https://dualspeaker.local/", html, "text/html", "utf-8", null);
     }
 
@@ -261,7 +261,8 @@ public class RoomService extends Service {
             } else {
                 text = "Problem: " + state;
             }
-            if (state.equals("live") && listeners > 0 && syncText.length() > 0) text += "\n" + syncText;
+            if (state.equals("live") && listeners > 0)
+                text += "\n" + (syncText.length() > 0 ? syncText : "Syncing speakers\u2026");
             Hub.post(health.length() > 0 && state.equals("live") ? text + "\n\n" + health : text, true);
             if (text.equals(lastNotif)) return;
             lastNotif = text;

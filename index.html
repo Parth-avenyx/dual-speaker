@@ -72,14 +72,13 @@
   <p class="hint">Hosting from an Android phone? <a href="download/dual-speaker.apk" style="color:#8ab4f8">Get the Android app</a></p>
 </main>
 
-<script src="peerjs.min.js"></script>
+<script src="room.js?v=3"></script>
 <script>
 (function () {
   "use strict";
-  var PREFIX = "dualspk-";
   var $ = function (id) { return document.getElementById(id); };
   var codeEl = $("code"), joinBtn = $("join"), statusEl = $("status"), player = $("player");
-  var peer = null, conn = null, room = null, wakeLock = null, retryTimer = null, leaving = false;
+  var link = null, room = null, wakeLock = null, leaving = false;
   var actx = null, analyser = null, meterTimer = null, silentFor = 0, curStream = null;
   // 0.1 s of silence as a WAV, used to unlock the audio element on iOS
   var SILENT_WAV = (function () {
@@ -92,14 +91,6 @@
     var s = ""; for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
     return "data:audio/wav;base64," + btoa(s);
   })();
-
-  // Stereo music quality for Opus
-  function hifi(sdp) {
-    return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec=1.*)/g, function (m, pt, params) {
-      if (params.indexOf("stereo=1") >= 0) return m;
-      return "a=fmtp:" + pt + " " + params + ";stereo=1;sprop-stereo=1;maxaveragebitrate=128000";
-    });
-  }
 
   function status(text, cls) {
     statusEl.textContent = text;
@@ -175,9 +166,8 @@
 
   // Keep the delay as small as the network allows, and measure it.
   var statsTimer = null;
-  function lowLatency(call) {
+  function lowLatency(pc) {
     clearInterval(statsTimer);
-    var pc = call.peerConnection;
     if (!pc) return;
     var tune = function () {
       try {
@@ -189,30 +179,33 @@
     };
     tune();
     var lastDelay = 0, lastCount = 0;
+    var recent = [];
     statsTimer = setInterval(function () {
       tune();
-      if (!pc.getStats) return;
+      var send = function (jb, rtt) {
+        // Fall back to typical values when Safari doesn't report one, so the
+        // main phone always gets a number to sync to.
+        var ms = Math.round(((jb == null ? 0.12 : jb) + (rtt == null ? 0.08 : rtt) / 2) * 1000 + 60);
+        recent.push(ms); if (recent.length > 3) recent.shift();
+        var sorted = recent.slice().sort(function (a, b) { return a - b; });
+        if (link) link.sendDelay(sorted[Math.floor(sorted.length / 2)]);   // median: ignore one-off spikes
+      };
+      if (!pc.getStats) { send(null, null); return; }
       pc.getStats().then(function (rep) {
-        var rtt = null, jb = null, relay = false, pairs = {}, cands = {};
-        rep.forEach(function (x) { if (x.type === "local-candidate" || x.type === "remote-candidate") cands[x.id] = x; });
+        var rtt = null, jb = null, selected = null;
+        rep.forEach(function (x) { if (x.type === "transport" && x.selectedCandidatePairId) selected = x.selectedCandidatePairId; });
         rep.forEach(function (x) {
           if (x.type === "inbound-rtp" && (x.kind === "audio" || x.mediaType === "audio") && x.jitterBufferEmittedCount) {
             var dd = x.jitterBufferDelay - lastDelay, dc = x.jitterBufferEmittedCount - lastCount;
-            if (dc > 0) jb = dd / dc;
+            if (dc > 0 && dd >= 0) jb = dd / dc;
             lastDelay = x.jitterBufferDelay; lastCount = x.jitterBufferEmittedCount;
           }
-          if (x.type === "candidate-pair" && x.state === "succeeded" && (x.nominated || x.selected)) {
-            if (x.currentRoundTripTime != null) rtt = x.currentRoundTripTime;
-            var l = cands[x.localCandidateId], r = cands[x.remoteCandidateId];
-            if ((l && l.candidateType === "relay") || (r && r.candidateType === "relay")) relay = true;
-          }
+          if (x.type === "candidate-pair" && x.currentRoundTripTime != null &&
+              (x.id === selected || (x.state === "succeeded" && (x.nominated || x.selected)))) rtt = x.currentRoundTripTime;
         });
-        if (jb == null && rtt == null) return;
-        var ms = Math.round(((jb || 0) + (rtt || 0) / 2) * 1000 + 60);
-        // tell the main phone, so its own speaker waits for this one
-        try { if (conn && conn.open) conn.send({ delay: ms, relay: relay }); } catch (e) {}
-      }).catch(function () {});
-    }, 2000);
+        send(jb, rtt);
+      }).catch(function () { send(null, null); });
+    }, 1000);
   }
 
   function stopMeter() {
@@ -243,39 +236,20 @@
   }
 
   function connect() {
-    clearTimeout(retryTimer);
     if (leaving) return;
-    status("Connecting to room " + room + "…", "warn");
-    if (peer && !peer.destroyed && peer.open) { dial(); return; }
-    if (peer) { try { peer.destroy(); } catch (e) {} }
-    peer = new Peer();
-    peer.on("open", dial);
-    peer.on("call", function (call) {
-      call.answer(undefined, { sdpTransform: hifi });
-      call.on("stream", function (stream) { playStream(stream); lowLatency(call); });
-      call.on("close", lost);
-      call.on("error", lost);
+    status("Connecting to room " + room + "\u2026", "warn");
+    if (link) { try { link.leave(); } catch (e) {} }
+    link = DualRoom.join(room, {
+      onState: function (st) {
+        if (leaving) return;
+        if (st === "offline") status("No internet connection. Retrying\u2026", "err");
+        else if (st === "no-host") status("Room " + room + " isn't live. Tap START on the main phone. Waiting\u2026", "warn");
+        else if (st === "searching") status("Looking for room " + room + "\u2026", "warn");
+        else if (st === "connecting") status("Connecting\u2026", "warn");
+        else if (st === "lost") lost();
+      },
+      onStream: function (stream, pc) { playStream(stream); lowLatency(pc); }
     });
-    peer.on("error", function (err) {
-      if (err && err.type === "peer-unavailable") {
-        status("Room " + room + " isn't live. Tap START on the main phone. Retrying…", "warn");
-      } else if (err && (err.type === "network" || err.type === "server-error" || err.type === "socket-error" || err.type === "socket-closed")) {
-        status("No internet connection. Retrying…", "err");
-      } else {
-        status("Connection problem (" + (err && err.type) + "). Retrying…", "err");
-      }
-      scheduleRetry();
-    });
-    peer.on("disconnected", function () { if (!leaving) { try { peer.reconnect(); } catch (e) {} } });
-  }
-
-  function dial() {
-    if (leaving) return;
-    if (conn) { try { conn.close(); } catch (e) {} }
-    conn = peer.connect(PREFIX + room, { reliable: true });
-    conn.on("open", function () { status("Connected. Waiting for sound…", "warn"); });
-    conn.on("close", lost);
-    conn.on("error", lost);
   }
 
   function onPlaying() {
@@ -287,21 +261,13 @@
     if (leaving) return;
     $("eq").style.display = "none";
     stopMeter();
-    status("Main phone disconnected. Reconnecting…", "warn");
-    scheduleRetry();
-  }
-
-  function scheduleRetry() {
-    clearTimeout(retryTimer);
-    if (!leaving) retryTimer = setTimeout(connect, 3000);
+    status("Main phone disconnected. Reconnecting\u2026", "warn");
   }
 
   function leave() {
     leaving = true;
-    clearTimeout(retryTimer);
-    if (conn) { try { conn.close(); } catch (e) {} }
-    if (peer) { try { peer.destroy(); } catch (e) {} }
-    peer = null; conn = null;
+    if (link) { try { link.leave(); } catch (e) {} }
+    link = null;
     player.srcObject = null;
     curStream = null;
     stopMeter();

@@ -15,6 +15,7 @@ rm -rf build && mkdir -p build/classes build/dex
 $JDK/javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$SDK" -Xlint:-options \
   -d build/classes $(find src -name '*.java')
 dalvik-exchange --dex --output=build/dex/classes.dex build/classes
+cp ../room.js assets/room.js   # one copy of the room code, shared with the join page
 aapt package -f -M AndroidManifest.xml -S res -A assets -I "$SDK" -F build/unsigned.apk
 python3 tools/patch_manifest.py build/unsigned.apk
 (cd build/dex && aapt add ../unsigned.apk classes.dex >/dev/null)

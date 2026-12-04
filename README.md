@@ -6,14 +6,17 @@ Play your Android phone's sound on a second phone's speaker (Android or iPhone),
 - **Second phone (iPhone or Android):** open <https://parth-avenyx.github.io/dual-speaker/>, enter the code, tap **Join**.
 
 The main phone keeps playing on its own Bluetooth speaker; the second phone plays the same sound on whatever
-speaker it is connected to. Audio goes phone-to-phone over WebRTC (encrypted), using free public PeerJS servers
-only to find each other (and to relay when mobile networks block a direct connection).
+speaker it is connected to. Audio goes phone-to-phone over WebRTC (encrypted). To find each other, the phones send small
+messages, encrypted with the room code, through four free public MQTT brokers and the PeerJS
+server at the same time; any one of them working is enough. Free public relay servers carry the
+sound when mobile networks block a direct connection. The main phone delays its own speaker to
+match the listeners, so the speakers stay in sync.
 
 Notification sounds, ringtones and calls are never sent: Android does not let apps capture them.
 
 ## Layout
 
-- `index.html`, `peerjs.min.js` – the join page served by GitHub Pages (works in Safari and Chrome).
+- `index.html`, `room.js` – the join page served by GitHub Pages (works in Safari and Chrome).
 - `android/` – source of the Android app (built without Gradle; see `android/build.sh`).
 
-PeerJS is MIT licensed, see `PEERJS-LICENSE`.
+`room.js` is shared: the Android build copies it into the app.

@@ -2,32 +2,21 @@
 <html>
 <head><meta charset="utf-8"></head>
 <body>
-<script>/*PEERJS*/</script>
+<script>/*ROOM*/</script>
 <script>
 (function () {
   "use strict";
-  var PREFIX = "dualspk-";
-  var ctx = null, dest = null, proc = null, peer = null;
+  var ctx = null, dest = null, proc = null;
   var room = Android.roomCode();
-  var listeners = {};
-  var idTakenTries = 0;
   var reads = 0, peak = 0;
 
-  function hifi(sdp) {
-    return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec=1.*)/g, function (m, pt, params) {
-      if (params.indexOf("stereo=1") >= 0) return m;
-      return "a=fmtp:" + pt + " " + params + ";stereo=1;sprop-stereo=1;maxaveragebitrate=128000";
-    });
-  }
-
-  var lastDelay = -1;
-  function report() {
-    var ids = Object.keys(listeners);
-    Android.listeners(ids.length);
+  var lastDelay = -1, lastCount = -1;
+  function report(list) {
+    if (list.length !== lastCount) { lastCount = list.length; Android.listeners(list.length); }
     // the slowest listener sets how much this phone's own speaker waits
     var d = 0;
-    ids.forEach(function (k) { if (listeners[k].delay > d) d = listeners[k].delay; });
-    if (ids.length && !d) return;          // wait until a listener has measured its delay
+    list.forEach(function (L) { if (L.delay > d) d = L.delay; });
+    if (list.length && !d) return;          // wait until a listener has measured its delay
     if (d !== lastDelay) { lastDelay = d; Android.remoteDelay(d); }
   }
 
@@ -66,69 +55,18 @@
   }
 
   // ---- room ----
-  function openRoom() {
-    if (peer) { try { peer.destroy(); } catch (e) {} }
-    peer = new Peer(PREFIX + room);
-    peer.on("open", function () { idTakenTries = 0; Android.state("live", room); });
-    peer.on("connection", function (c) {
-      c.on("open", function () {
-        var call = peer.call(c.peer, dest.stream, { sdpTransform: hifi });
-        var old = listeners[c.peer];
-        if (old) { try { old.call.close(); } catch (e) {} }
-        listeners[c.peer] = { conn: c, call: call, delay: 0 };
-        c.on("data", function (m) {
-          var L = listeners[c.peer];
-          if (L && L.conn === c && m && typeof m.delay === "number" && m.delay > 0 && m.delay < 3000) {
-            L.delay = Math.round(m.delay);
-            report();
-          }
-        });
-        report();
-        var drop = function () {
-          if (listeners[c.peer] && listeners[c.peer].conn === c) {
-            try { call.close(); } catch (e) {}
-            delete listeners[c.peer];
-            report();
-          }
-        };
-        c.on("close", drop);
-        c.on("error", drop);
-        call.on("close", drop);
-        call.on("error", drop);
-      });
-    });
-    peer.on("disconnected", function () {
-      Android.state("reconnecting", room);
-      setTimeout(function () { try { peer.reconnect(); } catch (e) { openRoom(); } }, 2000);
-    });
-    peer.on("error", function (err) {
-      var t = err && err.type;
-      if (t === "unavailable-id") {
-        // Previous session may still be registered for a few seconds.
-        idTakenTries++;
-        if (idTakenTries >= 4) { room = Android.newRoomCode(); idTakenTries = 0; }
-        Android.state("waiting-id", room);
-        setTimeout(openRoom, 4000);
-      } else if (t === "network" || t === "server-error" || t === "socket-error" || t === "socket-closed") {
-        Android.state("offline", room);
-        setTimeout(openRoom, 4000);
-      } else if (t === "peer-unavailable") {
-        // a listener left; ignore
-      } else {
-        Android.state("error:" + t, room);
-      }
-    });
-  }
-
+  var hostRoom = null;
   try {
     startAudio();
-    openRoom();
+    hostRoom = DualRoom.host(room, dest.stream, {
+      onState: function (up) { Android.state(up > 0 ? "live" : "offline", room); },
+      onListeners: report
+    });
   } catch (e) {
     Android.state("error:" + e.message, room);
   }
   window.dualStop = function () {
-    try { Object.keys(listeners).forEach(function (k) { listeners[k].call.close(); listeners[k].conn.close(); }); } catch (e) {}
-    try { peer.destroy(); } catch (e) {}
+    try { hostRoom && hostRoom.stop(); } catch (e) {}
     try { ctx.close(); } catch (e) {}
   };
 })();
