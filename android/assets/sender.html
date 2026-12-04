@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<script>/*PEERJS*/</script>
+<script>
+(function () {
+  "use strict";
+  var PREFIX = "dualspk-";
+  var ctx = null, dest = null, proc = null, peer = null;
+  var room = Android.roomCode();
+  var listeners = {};
+  var idTakenTries = 0;
+
+  function hifi(sdp) {
+    return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec=1.*)/g, function (m, pt, params) {
+      if (params.indexOf("stereo=1") >= 0) return m;
+      return "a=fmtp:" + pt + " " + params + ";stereo=1;sprop-stereo=1;maxaveragebitrate=128000";
+    });
+  }
+
+  function report() {
+    Android.listeners(Object.keys(listeners).length);
+  }
+
+  // ---- audio: pull captured PCM from the app into a WebRTC stream ----
+  function startAudio() {
+    ctx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+    dest = ctx.createMediaStreamDestination();
+    dest.channelCount = 2;
+    proc = ctx.createScriptProcessor(1024, 1, 2);
+    var silent = ctx.createConstantSource ? ctx.createConstantSource() : null;
+    if (silent) { silent.offset.value = 0; silent.connect(proc); silent.start(); }
+    proc.onaudioprocess = function (e) {
+      var L = e.outputBuffer.getChannelData(0), R = e.outputBuffer.getChannelData(1);
+      var n = L.length;
+      var s = Android.read(n);
+      if (!s) { L.fill(0); R.fill(0); return; }
+      var bin = atob(s);
+      for (var i = 0, j = 0; i < n; i++, j += 4) {
+        var l = bin.charCodeAt(j) | (bin.charCodeAt(j + 1) << 8);
+        var r = bin.charCodeAt(j + 2) | (bin.charCodeAt(j + 3) << 8);
+        L[i] = (l > 32767 ? l - 65536 : l) / 32768;
+        R[i] = (r > 32767 ? r - 65536 : r) / 32768;
+      }
+    };
+    proc.connect(dest);   // NOT to ctx.destination: nothing plays on this phone from here
+    ctx.resume();
+    Android.ready(ctx.sampleRate);
+  }
+
+  // ---- room ----
+  function openRoom() {
+    if (peer) { try { peer.destroy(); } catch (e) {} }
+    peer = new Peer(PREFIX + room);
+    peer.on("open", function () { idTakenTries = 0; Android.state("live", room); });
+    peer.on("connection", function (c) {
+      c.on("open", function () {
+        var call = peer.call(c.peer, dest.stream, { sdpTransform: hifi });
+        var old = listeners[c.peer];
+        if (old) { try { old.call.close(); } catch (e) {} }
+        listeners[c.peer] = { conn: c, call: call };
+        report();
+        var drop = function () {
+          if (listeners[c.peer] && listeners[c.peer].conn === c) {
+            try { call.close(); } catch (e) {}
+            delete listeners[c.peer];
+            report();
+          }
+        };
+        c.on("close", drop);
+        c.on("error", drop);
+        call.on("close", drop);
+        call.on("error", drop);
+      });
+    });
+    peer.on("disconnected", function () {
+      Android.state("reconnecting", room);
+      setTimeout(function () { try { peer.reconnect(); } catch (e) { openRoom(); } }, 2000);
+    });
+    peer.on("error", function (err) {
+      var t = err && err.type;
+      if (t === "unavailable-id") {
+        // Previous session may still be registered for a few seconds.
+        idTakenTries++;
+        if (idTakenTries >= 4) { room = Android.newRoomCode(); idTakenTries = 0; }
+        Android.state("waiting-id", room);
+        setTimeout(openRoom, 4000);
+      } else if (t === "network" || t === "server-error" || t === "socket-error" || t === "socket-closed") {
+        Android.state("offline", room);
+        setTimeout(openRoom, 4000);
+      } else if (t === "peer-unavailable") {
+        // a listener left; ignore
+      } else {
+        Android.state("error:" + t, room);
+      }
+    });
+  }
+
+  try {
+    startAudio();
+    openRoom();
+  } catch (e) {
+    Android.state("error:" + e.message, room);
+  }
+  window.dualStop = function () {
+    try { Object.keys(listeners).forEach(function (k) { listeners[k].call.close(); listeners[k].conn.close(); }); } catch (e) {}
+    try { peer.destroy(); } catch (e) {}
+    try { ctx.close(); } catch (e) {}
+  };
+})();
+</script>
+</body>
+</html>
